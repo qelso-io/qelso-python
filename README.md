@@ -31,7 +31,7 @@ for grant in client.get_usage().data.entitlements:
 ## Find a market
 
 Markets, events and series have IDs made of the venue and the venue's own ID: `polymarket:561229`,
-`kalshi:KXFEDDECISION-26DEC-H0`. A Polymarket market can also be named by its slug (`polymarket:<slug>`).
+`kalshi:KXFEDDECISION-27JUN-H0`. A Polymarket market can also be named by its slug (`polymarket:<slug>`).
 
 ```python
 for market in client.list_markets(venue="polymarket", search="2028 presidential election", limit=20).data:
@@ -46,19 +46,19 @@ through every page for you (`limit` is the page size).
 
 ## Prices, candles and statistics
 
-Every history endpoint takes `start` and `end` (an RFC 3339 string, a date, epoch milliseconds, or a
-`datetime`; times without an offset are UTC) and a resolution from `1d` down to `100ms`, as your plan allows.
+Without dates, you get the latest 24 hours of the market's data (2 hours at `1s` and `100ms`). For another
+window, give `start` and `end`: an RFC 3339 string, a date, epoch milliseconds, or a `datetime` (times without
+an offset are UTC). The resolution goes from `1d` down to `100ms`, as your plan allows.
 
 ```python
 from datetime import date, timedelta
 
-end = date.today()
-start = end - timedelta(days=7)
-
-page = client.get_market_prices("polymarket:561229", start=start, end=end, resolution="1h")
+page = client.get_market_prices("polymarket:561229", resolution="1h")  # the latest 24 hours
 for p in page.data:
     print(p.t, p.mid, p.last)
 
+end = date.today()
+start = end - timedelta(days=7)
 df = client.iter_market_candles("polymarket:561229", start=start, end=end, resolution="1h").to_pandas()
 ```
 
@@ -68,8 +68,17 @@ Every market has one book, the YES side; pass `outcome="no"` for the NO view on 
 
 ## Books, ticks and trades
 
+Order books also come on a grid, like prices: without dates, the latest 24 hours.
+
+```python
+page = client.get_market_books("polymarket:561229", interval="10m", depth=3)
+for book in page.data:
+    print(book.t, book.bids, book.asks)
+```
+
 On plans that include them: the order book at any millisecond, every best bid and ask change, every book change
-and every trade.
+and every trade ([what each plan has](https://docs.qelso.io/concepts/limits)). Trades and changes need `start`
+and `end`.
 
 ```python
 from datetime import datetime, timezone
@@ -100,7 +109,8 @@ prices = client.stream_market_prices(
 
 `save(path)` writes to `path.part` and renames it once the stream has ended. If the stream fails anyway, the
 `.part` file keeps what arrived: `save(path, resume=True)` on a new stream with the same parameters carries on
-from its last row. `stream.resume_after` gives the `after=` to continue from.
+from its last row. `stream.resume_after` gives the `after=` to continue from. Without `end`, a stream you
+resume runs up to when you resume it: give `end` to keep the same window.
 
 `book-updates` starts with the book as it stood at `start` (`kind="snapshot"` rows), then every level change
 (`kind="update"`). Apply them in order to keep a full book.
@@ -109,11 +119,14 @@ from its last row. `stream.resume_after` gives the `after=` to continue from.
 
 Every response and stream with Kalshi data carries the line `Powered by Kalshi Research` (`page.attribution`,
 `stream.attribution`). Show it wherever you display Kalshi data. Kalshi data is available to eligible
-organisations whose plan includes it.
+organisations: yours becomes one with a one-time declaration in the console at
+[app.qelso.io](https://app.qelso.io/keys).
 
 ## Errors and retries
 
-Errors carry the API's stable `code`, its `message`, `details` and the `request_id` to quote to support.
+Errors carry the API's stable `code`, its `message`, `details` and the `request_id` to quote to support. When
+another plan has what you asked for, the message usually names it, with its price and a link, and
+`details["upgrade"]` says the same for a program.
 
 ```python
 import qelso
@@ -121,7 +134,8 @@ import qelso
 try:
     client.get_market_prices("polymarket:561229", start="2020-01-01", end="2026-11-01")
 except qelso.PermissionDeniedError as e:
-    print(e.code, e.details)  # plan_history_limit {'earliest_allowed': '...'}
+    print(e.message)  # the plan that has it, its price and the link
+    print(e.details.get("upgrade"))  # the same, for a program
 except qelso.APIStatusError as e:
     print(e.status_code, e.code, e.message, e.request_id)
 ```
@@ -157,3 +171,5 @@ asyncio.run(main())
 The client follows the API's v2 contract. v2 changes only by addition, so fields and values added later are
 read without breaking your code: new fields appear in `model_extra`, and new venues, datasets or error codes
 come through as plain strings.
+
+Prices, candles and statistics without dates need version 0.2.0 or later: `pip install -U qelso`.

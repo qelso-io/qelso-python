@@ -97,6 +97,34 @@ def test_every_operation_is_a_method_with_the_contracts_parameters(
         assert not hasattr(client_class, f"stream_{stem(op)}")
 
 
+@pytest.mark.parametrize("client_class", [Qelso, AsyncQelso])
+@pytest.mark.parametrize(
+    ("path", "method", "op"), OPERATIONS, ids=[op["operationId"] for *_, op in OPERATIONS]
+)
+def test_a_parameter_is_required_exactly_where_the_contract_requires_it(
+    client_class: type, path: str, method: str, op: dict[str, Any]
+) -> None:
+    """Since contract 2.2.0 prices, candles, statistics and books take no dates (the latest day); trades, the
+    best bid and ask, and book changes still need both."""
+    required = set()
+    for spec in op.get("parameters", []):
+        if "$ref" in spec:
+            spec = PARAMETERS[spec["$ref"].rsplit("/", 1)[-1]]
+        if spec.get("required"):
+            required.add(py(spec["name"]))
+    names = [snake(op["operationId"])]
+    if pages(op):
+        names.append(f"iter_{stem(op)}")
+    if streams(op):
+        names.append(f"stream_{stem(op)}")
+    for name in names:
+        params = inspect.signature(getattr(client_class, name)).parameters
+        without_default = {
+            n for n, p in params.items() if n != "self" and p.default is inspect.Parameter.empty
+        }
+        assert without_default == required, name
+
+
 def test_no_method_without_an_operation() -> None:
     known = {snake(op["operationId"]) for *_, op in OPERATIONS}
     known |= {f"iter_{stem(op)}" for *_, op in OPERATIONS if pages(op)}

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Qelso Data API
-  version: 2.0.0
+  version: 2.3.0
   summary: Historical prediction-market data from Kalshi and Polymarket, from daily bars to individual order-book changes.
   description: |
     The Qelso Data API serves historical data from prediction-market venues through one set of endpoints:
@@ -40,12 +40,14 @@ info:
 
       Digits beyond milliseconds are dropped.
     - **Windows** are `[start, end)`: `start` is included, `end` is not. An `end` later than now is treated as now.
+
+      On prices, candles, stats and books you can leave one or both out. Without `end`, the window runs to now. Without `start`, it holds the latest 24 hours of data before `end` (2 hours at 1s and 100ms): up to the newest we have, or on a market that has closed, up to the interval in which it closed.
     - **Outputs** are RFC 3339 UTC with milliseconds (`2026-10-18T14:00:00.000Z`).
     - **Grid rows** (prices, candles, stats, sampled books) each cover one interval `[t, t + resolution)` on the UTC grid:
       - 1m on the minute; 1h on the hour; 6h at 00, 06, 12 and 18; 1d at midnight;
       - 1s and 100ms on whole seconds and tenths.
 
-      `t` is the interval's start. Prices, books and the state fields of stats are as of the interval's **end** (its close), so every grid endpoint lines up on `t`. Only whole intervals inside the window are returned.
+      `t` is the interval's start. Prices, books and the state fields of stats are as of the interval's **end** (its close), so every grid endpoint lines up on `t`. Only whole intervals inside the window are returned, oldest first.
 
       A row has `carried: true` when nothing changed in its interval, so its values repeat the previous row's. Where there is no data at an interval's end, its values are null.
     - **Event rows** (best bid/ask changes, book changes, trades) carry:
@@ -87,8 +89,12 @@ info:
 
     - Book pages also stop at 100,000 price levels.
     - Requests rejected with 400, 403, 404 or 406 cost 1 unit. `GET /v2/health` is free.
-    - Each organisation may run at most **2 streams** and **4 sub-minute or tick requests** at once.
-    - Tick rows (pages and streams) count against monthly quotas, shown by `GET /v2/usage`.
+    - Each organisation may run at most **2 streams**, **4 sub-minute or tick requests** and **2 list or search requests** (series, events and markets) at once.
+    - Plans may have monthly quotas, per calendar month in UTC, shown by `GET /v2/usage` with what's used:
+      - **rows:** the data rows you receive (prices, candles, stats, books, best bid/ask, book changes and trades, in pages and streams), with the rows of files you buy in the store;
+      - **requests:** data requests answered with at least one row.
+
+      Lists, search, details and `GET /v2/usage` never count, and a used-up quota never refuses them. A quota may let data through past its `limit` before it refuses.
     - A stream won't start when its quota is used up. Once started, a stream is never cut off for rate or quota, so it may finish slightly over.
 
     ## Errors
@@ -96,13 +102,13 @@ info:
 
     | HTTP | `code` | Meaning |
     |---|---|---|
-    | 400 | `invalid_parameter` | A parameter is missing, malformed or out of range (`details.parameter`) |
+    | 400 | `invalid_parameter` | A parameter is missing, malformed or out of range, or isn't one this endpoint takes (`details.parameter`; `details.allowed` then lists the ones it does) |
     | 400 | `invalid_cursor` | The cursor is malformed or expired, or was sent with different parameters |
     | 400 | `window_too_large` | The window or number of intervals is over this endpoint's limit (`details.max`) |
     | 401 | `unauthorized` | The key is missing, invalid, revoked or expired |
     | 403 | `forbidden_venue` | No access to this venue (`details.reason`: `not_in_plan`, `eligibility_required` or `not_yet_available`) |
     | 403 | `forbidden_dataset` | This data isn't available to you on this venue (`details.reason`: `not_in_plan`, or `not_offered` when we don't offer it on that venue) |
-    | 403 | `plan_history_limit` | `start` is earlier than your plan allows (`details.earliest_allowed`) |
+    | 403 | `plan_history_limit` | `start` is earlier than your plan allows (`details.earliest_allowed`), or you gave none and the market closed before that |
     | 403 | `plan_resolution_not_allowed` | The resolution or interval is finer than your plan allows (`details.min_resolution`) |
     | 403 | `suspended` | Your organisation's access to this venue is suspended |
     | 404 | `not_found` | Unknown market, event, series or path |
@@ -114,12 +120,14 @@ info:
     | 503 | `service_unavailable` | Temporarily unavailable; retry after `Retry-After` seconds |
     | 504 | `timeout` | The query ran over its time limit; narrow the window, or use a stream |
 
+    When your plan is the reason, the message names the cheapest plan that has what you asked for, from the first day we hold, and `details.upgrade` says the same for programs: `plan`, `title`, `usd_per_month` (before tax; null if we can't tell right now) and `url`. If a file of that market has the same data, `details.file` gives its `url` and the lowest price for one market, `usd_from`. If you asked only for days before the first one we hold, the message says which day that is, and names no plan. This covers `plan_history_limit`, `plan_resolution_not_allowed`, `forbidden_dataset` with reason `not_in_plan`, units per minute and monthly quotas.
+
     ## Kalshi data
     - Every response and stream that contains Kalshi data carries `"attribution": "Powered by Kalshi Research"` and a `data_type`:
       - `historical`: all of the data is at least 24 hours old;
       - `delayed`: some of it is newer.
     - Show the attribution wherever you display Kalshi data.
-    - Kalshi data is available to eligible organisations whose plan includes it.
+    - Kalshi data is available to eligible organisations. An organisation becomes eligible with a one-time declaration in the console at app.qelso.io, and `GET /v2/usage` shows whether a key can read Kalshi.
 
     ## Coming from v1
     - IDs carry the venue: `polymarket:560868` or `polymarket:<slug>`.
@@ -177,6 +185,8 @@ paths:
       summary: Usage, entitlements and quotas
       description: |
         Your organisation's plan, rate limit, access per venue and dataset, and monthly quotas with what's used so far.
+
+        `entitlements` has one entry per venue and entitlement, or one per history window when some of its datasets go back less far, or further, than the others (each entry lists its datasets).
 
         **Access:** any key. **Cost:** 1 unit.
       responses:
@@ -510,8 +520,8 @@ paths:
         **Streams:** NDJSON or CSV. Resume key: `after=<t>`.
       parameters:
         - $ref: '#/components/parameters/MarketId'
-        - $ref: '#/components/parameters/Start'
-        - $ref: '#/components/parameters/End'
+        - $ref: '#/components/parameters/HistoryStart'
+        - $ref: '#/components/parameters/HistoryEnd'
         - $ref: '#/components/parameters/Resolution'
         - name: fields
           in: query
@@ -583,8 +593,8 @@ paths:
         **Streams:** NDJSON or CSV. Resume key: `after=<t>`.
       parameters:
         - $ref: '#/components/parameters/MarketId'
-        - $ref: '#/components/parameters/Start'
-        - $ref: '#/components/parameters/End'
+        - $ref: '#/components/parameters/HistoryStart'
+        - $ref: '#/components/parameters/HistoryEnd'
         - $ref: '#/components/parameters/Resolution'
         - name: basis
           in: query
@@ -644,12 +654,12 @@ paths:
         **Streams:** NDJSON or CSV. Resume key: `after=<t>`.
       parameters:
         - $ref: '#/components/parameters/MarketId'
-        - $ref: '#/components/parameters/Start'
-        - $ref: '#/components/parameters/End'
+        - {$ref: '#/components/parameters/HistoryStart', description: 'Start of the window, inclusive. Without it, you get the latest 24 hours of data before `end`.'}
+        - $ref: '#/components/parameters/HistoryEnd'
         - name: resolution
           in: query
-          description: Interval length. Statistics start at 1m.
-          schema: {type: string, enum: ['1m', '10m', '1h', '6h', '1d'], default: '1m'}
+          description: 'Interval length. Statistics start at 1m. Default: `1m`, or your plan''s finest interval if that is coarser.'
+          schema: {type: string, enum: ['1m', '10m', '1h', '6h', '1d']}
         - name: limit
           in: query
           description: Points per page.
@@ -690,7 +700,7 @@ paths:
       operationId: getMarketBooks
       summary: Order books
       description: |
-        The order book at one millisecond, or sampled on a time grid. Give either `at`, or `start` and `end` (with `interval`), not both.
+        The order book at one millisecond, or sampled on a time grid. Give either `at`, or a window (`start`, `end` and `interval`), not both. With neither, you get the latest 24 hours of data.
 
         - **`at`:** the book with every change at or before `at` applied. `data` holds one book, with `t` = `at`.
         - **`start`, `end`, `interval`:** one book per interval `[t, t + interval)` in the window, as of the interval's end, like prices. Intervals with no data at their end have null `bids` and `asks`.
@@ -715,11 +725,11 @@ paths:
           in: query
           description: One book at this instant. Not with `start`, `end` or `interval`.
           schema: {$ref: '#/components/schemas/TimestampInput'}
-        - {$ref: '#/components/parameters/StartOptional', description: 'Start of the grid (with `end`). Not with `at`.'}
-        - {$ref: '#/components/parameters/EndOptional', description: 'End of the grid, exclusive (with `start`). Not with `at`.'}
+        - {$ref: '#/components/parameters/HistoryStart', description: 'Start of the grid. Without it, you get the latest 24 hours of data before `end`, or 2 hours below 1m. Not with `at`.'}
+        - {$ref: '#/components/parameters/HistoryEnd', description: 'End of the grid, exclusive. Default: now. Not with `at`.'}
         - name: interval
           in: query
-          description: Interval length, with `start` and `end` (1m if omitted). Not with `at`.
+          description: 'Interval length. Default: `1m`, or your plan''s finest interval if that is coarser. Not with `at`.'
           schema: {type: string, enum: ['100ms', '1s', '1m', '10m', '1h', '6h', '1d']}
         - name: depth
           in: query
@@ -800,7 +810,7 @@ paths:
 
         **Datasets read:** `bbo`.
 
-        **Access:** `ticks`. **Cost:** 10 units per page; rows count against your ticks quota. **Window:** ≤ 6 h (streams ≤ 24 h).
+        **Access:** `ticks`. **Cost:** 10 units per page; rows count against your monthly quota. **Window:** ≤ 6 h (streams ≤ 24 h).
 
         **Streams:** NDJSON or CSV. Resume key: `after=<ts>,<seq>`.
       parameters:
@@ -868,7 +878,7 @@ paths:
 
         **Datasets read:** `book_snapshots`, `book_updates`.
 
-        **Access:** `ticks`. **Cost:** 10 units per page; rows count against your ticks quota. **Window:** ≤ 6 h (streams ≤ 24 h).
+        **Access:** `ticks`. **Cost:** 10 units per page; rows count against your monthly quota. **Window:** ≤ 6 h (streams ≤ 24 h).
 
         **Streams:** NDJSON or CSV. Resume key: `after=<ts>,<seq>,<side>,<price>`. A resumed stream skips the starting book. If a stream breaks before its first `update` row, start again without `after`.
       parameters:
@@ -932,7 +942,7 @@ paths:
 
         **Datasets read:** `trades`.
 
-        **Access:** `ticks`. **Cost:** 10 units per page; rows count against your ticks quota. **Window:** ≤ 31 days (streams too).
+        **Access:** `ticks`. **Cost:** 10 units per page; rows count against your monthly quota. **Window:** ≤ 31 days (streams too).
 
         **Streams:** NDJSON or CSV. Resume key: `after=<ts>,<seq>`.
       parameters:
@@ -1127,6 +1137,16 @@ components:
       required: true
       description: End of the window, exclusive. A time later than now is treated as now, before window limits are checked.
       schema: {$ref: '#/components/schemas/TimestampInput'}
+    HistoryStart:
+      name: start
+      in: query
+      description: 'Start of the window, inclusive. Without it, you get the latest 24 hours of data before `end`, or 2 hours at 1s and 100ms.'
+      schema: {$ref: '#/components/schemas/TimestampInput'}
+    HistoryEnd:
+      name: end
+      in: query
+      description: 'End of the window, exclusive. Default: now. A time later than now is treated as now, before window limits are checked.'
+      schema: {$ref: '#/components/schemas/TimestampInput'}
     StartOptional:
       name: start
       in: query
@@ -1140,7 +1160,7 @@ components:
     Resolution:
       name: resolution
       in: query
-      description: Interval length.
+      description: 'Interval length. Default: `1m`, or your plan''s finest interval if that is coarser.'
       schema: {$ref: '#/components/schemas/Resolution'}
     Outcome:
       name: outcome
@@ -1186,7 +1206,7 @@ components:
           example:
             error:
               code: forbidden_dataset
-              message: Your access to kalshi doesn't include tick data.
+              message: Your plan doesn't include Kalshi best bids and asks.
               request_id: 7d2e1b4a-9c3f-4e8d-b6a1-5f0e2c7d9a13
               details: {venue: kalshi, entitlement: ticks, reason: not_in_plan}
     NotFound:
@@ -1283,7 +1303,6 @@ components:
     Resolution:
       type: string
       enum: ['100ms', '1s', '1m', '10m', '1h', '6h', '1d']
-      default: '1m'
     Dataset:
       description: |
         Stored datasets, as used by venues and access grants (more may be added):
@@ -1902,7 +1921,7 @@ components:
         datasets:
           type: [array, 'null']
           items: {$ref: '#/components/schemas/Dataset'}
-          description: The datasets this grant covers on this venue; null means every dataset of the entitlement.
+          description: The datasets this grant covers on this venue; null means every dataset of the entitlement. A grant whose datasets have different history windows comes once per window.
     Quota:
       type: object
       required: [venue, entitlement, unit, limit, used, period_start, period_end]
@@ -1910,13 +1929,17 @@ components:
         venue:
           anyOf: [{$ref: '#/components/schemas/Venue'}, {type: 'null'}]
           description: Null when the quota covers every venue.
-        entitlement: {$ref: '#/components/schemas/Entitlement'}
-        unit:
-          description: What the quota counts (more may be added).
+        entitlement:
+          description: The entitlement whose use it counts; `all` when it counts every entitlement's data.
           anyOf:
-            - {type: string, enum: [rows]}
+            - {$ref: '#/components/schemas/Entitlement'}
+            - {type: string, enum: [all]}
+        unit:
+          description: 'What the quota counts (more may be added): `rows`, the data rows sent, with the rows of files bought in the store; `requests`, data requests answered with at least one row.'
+          anyOf:
+            - {type: string, enum: [rows, requests]}
             - {type: string}
-        limit: {type: [integer, 'null'], minimum: 0, description: Null means unlimited.}
+        limit: {type: [integer, 'null'], minimum: 0, description: 'The monthly limit; null means unlimited. Data may be served past it before the quota refuses.'}
         used: {type: integer, minimum: 0}
         period_start: {$ref: '#/components/schemas/Time'}
         period_end: {$ref: '#/components/schemas/Time'}
@@ -1954,4 +1977,4 @@ components:
             details:
               type: object
               additionalProperties: true
-              description: 'Machine-readable specifics: the parameter at fault, the limit, the reason, when a quota resets.'
+              description: 'Machine-readable specifics: the parameter at fault, the limit, the reason, when a quota resets. When your plan is the reason, `upgrade` is the plan that has what you asked for, and `file` a file with the same data.'

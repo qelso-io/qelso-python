@@ -3,7 +3,7 @@
     from qelso import Qelso
 
     client = Qelso()  # reads QELSO_API_KEY
-    page = client.get_market_prices("kalshi:KXFEDDECISION-26DEC-H0", start="2026-11-03", end="2026-11-04")
+    page = client.get_market_prices("polymarket:561229")  # the latest 24 hours
 
 Every endpoint of the contract is a method; ``qelso.models`` holds the response models.
 """

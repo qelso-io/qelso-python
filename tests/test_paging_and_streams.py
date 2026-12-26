@@ -7,7 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from support import Recorder, async_client, client, error, ok, point, prices_page, stream
+from support import MARKET_REF, Recorder, async_client, client, error, ok, point, prices_page, stream
 
 import qelso
 
@@ -65,6 +65,60 @@ async def test_an_async_pager() -> None:
 # ---------- streams ----------
 def lines(*rows: dict) -> list[bytes]:
     return [json.dumps(r).encode() + b"\n" for r in rows]
+
+
+# ---------- without dates ----------
+def no_dates(request: httpx.Request) -> bool:
+    return "start" not in request.url.params and "end" not in request.url.params
+
+
+def test_history_without_dates_sends_none_on_a_later_page_or_a_resumed_stream() -> None:
+    """Without dates the API serves the latest day. The client adds none: a later page sends the cursor, which
+    holds the run's end, and a resumed stream sends ``after=``, where the API then starts its window."""
+    candles = {"market": MARKET_REF, "outcome": "yes", "resolution": "1h", "basis": "mid", "data": []}
+    stats = {
+        "market": MARKET_REF,
+        "resolution": "1h",
+        "source": "computed",
+        "volume_unit": "contracts",
+        "data": [],
+    }
+    rec = Recorder(
+        ok(prices_page([point(T[0])], next_cursor="c1")),
+        ok(prices_page([point(T[1])])),
+        ok(candles),
+        ok(stats),
+        stream([*lines(point(T[2])), b'{"t":"2026-11'], cut=True),
+        stream(lines(point(T[3]))),
+    )
+    c = client(rec)
+    assert [p.t.minute for p in c.iter_market_prices("kalshi:X", resolution="1h")] == [0, 1]
+    assert rec.requests[1].url.params["cursor"] == "c1"
+    assert c.get_market_candles("kalshi:X").basis == "mid"
+    assert c.get_market_stats("kalshi:X").source == "computed"
+    with c.stream_market_prices("kalshi:X") as s:
+        assert [p.t.minute for p in s] == [2, 3]
+    assert rec.requests[5].url.params["after"] == T[2]
+    assert len(rec.requests) == 6 and all(no_dates(r) for r in rec.requests)
+
+
+async def test_async_history_without_dates() -> None:
+    rec = Recorder(
+        ok(prices_page([point(T[0])])),
+        ok(prices_page([point(T[1])], next_cursor="c1")),
+        ok(prices_page([point(T[2])])),
+        stream([*lines(point(T[3])), b'{"t":"2026-11'], cut=True),
+        stream(lines(point(T[4]))),
+    )
+    c = async_client(rec)
+    page = await c.get_market_prices("kalshi:X")
+    assert [p.t.minute for p in page.data] == [0]
+    assert [p.t.minute async for p in c.iter_market_prices("kalshi:X")] == [1, 2]
+    assert rec.requests[2].url.params["cursor"] == "c1"
+    async with c.stream_market_prices("kalshi:X") as s:
+        assert [p.t.minute async for p in s] == [3, 4]
+    assert rec.requests[4].url.params["after"] == T[3]
+    assert len(rec.requests) == 5 and all(no_dates(r) for r in rec.requests)
 
 
 def trade(ts: str, seq: int, price: float = 0.47) -> dict:

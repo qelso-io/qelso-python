@@ -2,9 +2,9 @@
  "openapi": "3.1.0",
  "info": {
   "title": "Qelso Data API",
-  "version": "2.0.0",
+  "version": "2.3.0",
   "summary": "Historical prediction-market data from Kalshi and Polymarket, from daily bars to individual order-book changes.",
-  "description": "The Qelso Data API serves historical data from prediction-market venues through one set of endpoints:\nmarket discovery, minute and sub-minute prices, the order book at any millisecond, best bid/ask\nand book changes, and trades.\n\n## Authentication\n- Send your API key in the `X-API-Key` header on every request (`GET /v2/health` needs none).\n- Existing API keys work here.\n- Your plan and add-ons decide which venues and data you can read. `GET /v2/usage` shows them.\n\n## Venues and IDs\n- Every market, event and series has an ID made of the venue and the venue's own ID, separated by a colon. Examples:\n  - market `kalshi:KXFEDDECISION-26OCT-H0` or `polymarket:560868`;\n  - event `kalshi:KXFEDDECISION-26OCT`;\n  - series `kalshi:KXFEDDECISION`.\n- For Polymarket, the part after the colon may also be the slug. Responses always return the numeric form.\n- Kalshi tickers are case-insensitive.\n- Responses also carry the venue's own IDs: `native_id` everywhere, and `native` in market details.\n- `GET /v2/venues` lists the venues, the datasets each one provides, and from when.\n- Combo (multivariate) markets are not covered.\n\n## One market, one book: the YES side\n- Every market has two outcomes, YES and NO, and one order book: the **YES book**, bids and asks, best first.\n  - On Kalshi, a NO bid at p is a YES ask at 1 − p.\n  - Polymarket's two tokens mirror each other, so the YES token's book is the market's whole book. Never add the two together.\n- **`outcome=no`** returns the NO view on every price endpoint: prices become 1 − p, and bids and asks swap.\n- Many Polymarket markets have outcomes other than \"Yes\" and \"No\": two teams, \"Over\"/\"Under\", \"Up\"/\"Down\". On those, YES is the venue's first-listed outcome and NO the second. Every market object, and the `market` object of every history response, gives both labels in `outcomes`, e.g. `{\"yes\": {\"label\": \"Browns\"}, \"no\": {\"label\": \"Steelers\"}}`.\n- Scalar markets (`market_type: scalar`) settle at any value from 0 to 1 (`settlement_value`).\n\n## Time\n- **Inputs** take three forms:\n  - RFC 3339 (`2026-10-18T14:00:00Z`). Offsets are allowed; no offset means UTC.\n  - A date (`2026-10-18`), meaning midnight UTC.\n  - Epoch **milliseconds**.\n\n  Digits beyond milliseconds are dropped.\n- **Windows** are `[start, end)`: `start` is included, `end` is not. An `end` later than now is treated as now.\n- **Outputs** are RFC 3339 UTC with milliseconds (`2026-10-18T14:00:00.000Z`).\n- **Grid rows** (prices, candles, stats, sampled books) each cover one interval `[t, t + resolution)` on the UTC grid:\n  - 1m on the minute; 1h on the hour; 6h at 00, 06, 12 and 18; 1d at midnight;\n  - 1s and 100ms on whole seconds and tenths.\n\n  `t` is the interval's start. Prices, books and the state fields of stats are as of the interval's **end** (its close), so every grid endpoint lines up on `t`. Only whole intervals inside the window are returned.\n\n  A row has `carried: true` when nothing changed in its interval, so its values repeat the previous row's. Where there is no data at an interval's end, its values are null.\n- **Event rows** (best bid/ask changes, book changes, trades) carry:\n  - `ts`: the venue's time, in milliseconds;\n  - `seq`: orders a market's rows that share the same `ts`, from 1. `(ts, seq)` is a row's position in the market; don't compare it across markets.\n\n## Prices and sizes\n- Prices are numbers from 0 to 1 (dollars per $1 contract, the implied probability), with up to 6 decimals, on every venue.\n- Sizes are in contracts (Kalshi) or shares (Polymarket), with up to 6 decimals.\n- `mid` = (bid + ask) / 2. An empty bid counts as 0 and an empty ask as 1. It is null when both sides are empty.\n\n## Pagination\n- Lists and history pages return `next_cursor`. Pass it back as `cursor`, with the same parameters, until it is null.\n- Cursors are opaque, tied to the request that produced them, and valid for 24 hours.\n- On history endpoints, a paging run serves the data available when its first page was served, so its pages never skip or repeat a row, unless the data is corrected while you page. Data that arrives later appears when you request again.\n\n## Streams\n- History endpoints also stream. Send one of:\n  - `Accept: application/x-ndjson`: one JSON row per line, the same objects as in `data`;\n  - `Accept: text/csv`: a header row first.\n\n  Books stream as NDJSON only. Discovery and lifecycle don't stream.\n- Streams carry rows only. For Kalshi data, the attribution and data type come in the `Qelso-Attribution` and `Qelso-Data-Type` response headers.\n- A stream that ends normally has delivered every row we hold for the window.\n- If anything fails after the first byte, we close the connection without finishing the response, so your HTTP client raises an error. Resume with `after=` set to the last row's key (each endpoint gives the fields).\n- Send `Accept-Encoding: gzip` for large streams.\n\n## Limits\nRate limits are counted in **units per minute per organisation**. Each response's `Qelso-Units` header gives its cost; `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` give your budget.\n\n| Class | Endpoints | Page size | Window per request | Units |\n|---|---|---|---|---|\n| Reference | venues, categories, series, events, markets, market, lifecycle, usage | ≤ 1,000 items (default 100) | — | 1 |\n| Minute | prices, candles and stats at 1m–1d; books at intervals of 1m–1d | ≤ 1,000 points | no limit (your plan's history window applies) | 1 |\n| Sub-minute | prices and candles at 1s and 100ms; books `at` a millisecond or at intervals below 1m | ≤ 10,000 points (books ≤ 1,000) | ≤ 6 h; books also ≤ 100,000 intervals | 5 |\n| Ticks | bbo, book-updates | ≤ 10,000 rows | ≤ 6 h | 10 |\n| Ticks | trades | ≤ 10,000 rows | ≤ 31 days | 10 |\n| Streams | prices, candles, stats, books, bbo, book-updates, trades with `Accept: application/x-ndjson` or `text/csv` | — | ≤ 24 h (sub-minute, bbo, book-updates; books below 1m also ≤ 100,000 intervals); ≤ 31 days (trades); ≤ 366 days (1m–1d) | the endpoint's page cost |\n\n- Book pages also stop at 100,000 price levels.\n- Requests rejected with 400, 403, 404 or 406 cost 1 unit. `GET /v2/health` is free.\n- Each organisation may run at most **2 streams** and **4 sub-minute or tick requests** at once.\n- Tick rows (pages and streams) count against monthly quotas, shown by `GET /v2/usage`.\n- A stream won't start when its quota is used up. Once started, a stream is never cut off for rate or quota, so it may finish slightly over.\n\n## Errors\nErrors share one shape: `{\"error\": {\"code\": \"...\", \"message\": \"...\", \"request_id\": \"...\", \"details\": {...}}}`. The `code` values are stable:\n\n| HTTP | `code` | Meaning |\n|---|---|---|\n| 400 | `invalid_parameter` | A parameter is missing, malformed or out of range (`details.parameter`) |\n| 400 | `invalid_cursor` | The cursor is malformed or expired, or was sent with different parameters |\n| 400 | `window_too_large` | The window or number of intervals is over this endpoint's limit (`details.max`) |\n| 401 | `unauthorized` | The key is missing, invalid, revoked or expired |\n| 403 | `forbidden_venue` | No access to this venue (`details.reason`: `not_in_plan`, `eligibility_required` or `not_yet_available`) |\n| 403 | `forbidden_dataset` | This data isn't available to you on this venue (`details.reason`: `not_in_plan`, or `not_offered` when we don't offer it on that venue) |\n| 403 | `plan_history_limit` | `start` is earlier than your plan allows (`details.earliest_allowed`) |\n| 403 | `plan_resolution_not_allowed` | The resolution or interval is finer than your plan allows (`details.min_resolution`) |\n| 403 | `suspended` | Your organisation's access to this venue is suspended |\n| 404 | `not_found` | Unknown market, event, series or path |\n| 406 | `not_acceptable` | This endpoint can't return the format asked for in `Accept` |\n| 429 | `rate_limited` | Over your units per minute or your concurrent requests; wait `Retry-After` seconds |\n| 429 | `quota_exceeded` | A monthly quota is used up (`details.resets_at`); don't retry automatically |\n| 500 | `internal_error` | Our fault; retry with backoff and quote `request_id` |\n| 503 | `metadata_refreshing` | Market metadata is being refreshed; retry after `Retry-After` seconds |\n| 503 | `service_unavailable` | Temporarily unavailable; retry after `Retry-After` seconds |\n| 504 | `timeout` | The query ran over its time limit; narrow the window, or use a stream |\n\n## Kalshi data\n- Every response and stream that contains Kalshi data carries `\"attribution\": \"Powered by Kalshi Research\"` and a `data_type`:\n  - `historical`: all of the data is at least 24 hours old;\n  - `delayed`: some of it is newer.\n- Show the attribution wherever you display Kalshi data.\n- Kalshi data is available to eligible organisations whose plan includes it.\n\n## Coming from v1\n- IDs carry the venue: `polymarket:560868` or `polymarket:<slug>`.\n- Tokens are gone. There is one YES book per market; use `outcome=no` for the NO side.\n- Prices at 10m, 1h, 6h and 1d are interval closes, not averages. Sampled books are as of each interval's end, not its start, so they line up with prices.\n- Errors have stable codes. Limits are counted in units, not requests.\n\n## Versioning\n- v2 changes only by addition: new endpoints, parameters, fields and enum values (venues, datasets, entitlements, lifecycle types, error codes) may appear. Treat unknown values as \"other\".\n- Anything that would break a client goes into a new version, with notice.\n"
+  "description": "The Qelso Data API serves historical data from prediction-market venues through one set of endpoints:\nmarket discovery, minute and sub-minute prices, the order book at any millisecond, best bid/ask\nand book changes, and trades.\n\n## Authentication\n- Send your API key in the `X-API-Key` header on every request (`GET /v2/health` needs none).\n- Existing API keys work here.\n- Your plan and add-ons decide which venues and data you can read. `GET /v2/usage` shows them.\n\n## Venues and IDs\n- Every market, event and series has an ID made of the venue and the venue's own ID, separated by a colon. Examples:\n  - market `kalshi:KXFEDDECISION-26OCT-H0` or `polymarket:560868`;\n  - event `kalshi:KXFEDDECISION-26OCT`;\n  - series `kalshi:KXFEDDECISION`.\n- For Polymarket, the part after the colon may also be the slug. Responses always return the numeric form.\n- Kalshi tickers are case-insensitive.\n- Responses also carry the venue's own IDs: `native_id` everywhere, and `native` in market details.\n- `GET /v2/venues` lists the venues, the datasets each one provides, and from when.\n- Combo (multivariate) markets are not covered.\n\n## One market, one book: the YES side\n- Every market has two outcomes, YES and NO, and one order book: the **YES book**, bids and asks, best first.\n  - On Kalshi, a NO bid at p is a YES ask at 1 − p.\n  - Polymarket's two tokens mirror each other, so the YES token's book is the market's whole book. Never add the two together.\n- **`outcome=no`** returns the NO view on every price endpoint: prices become 1 − p, and bids and asks swap.\n- Many Polymarket markets have outcomes other than \"Yes\" and \"No\": two teams, \"Over\"/\"Under\", \"Up\"/\"Down\". On those, YES is the venue's first-listed outcome and NO the second. Every market object, and the `market` object of every history response, gives both labels in `outcomes`, e.g. `{\"yes\": {\"label\": \"Browns\"}, \"no\": {\"label\": \"Steelers\"}}`.\n- Scalar markets (`market_type: scalar`) settle at any value from 0 to 1 (`settlement_value`).\n\n## Time\n- **Inputs** take three forms:\n  - RFC 3339 (`2026-10-18T14:00:00Z`). Offsets are allowed; no offset means UTC.\n  - A date (`2026-10-18`), meaning midnight UTC.\n  - Epoch **milliseconds**.\n\n  Digits beyond milliseconds are dropped.\n- **Windows** are `[start, end)`: `start` is included, `end` is not. An `end` later than now is treated as now.\n\n  On prices, candles, stats and books you can leave one or both out. Without `end`, the window runs to now. Without `start`, it holds the latest 24 hours of data before `end` (2 hours at 1s and 100ms): up to the newest we have, or on a market that has closed, up to the interval in which it closed.\n- **Outputs** are RFC 3339 UTC with milliseconds (`2026-10-18T14:00:00.000Z`).\n- **Grid rows** (prices, candles, stats, sampled books) each cover one interval `[t, t + resolution)` on the UTC grid:\n  - 1m on the minute; 1h on the hour; 6h at 00, 06, 12 and 18; 1d at midnight;\n  - 1s and 100ms on whole seconds and tenths.\n\n  `t` is the interval's start. Prices, books and the state fields of stats are as of the interval's **end** (its close), so every grid endpoint lines up on `t`. Only whole intervals inside the window are returned, oldest first.\n\n  A row has `carried: true` when nothing changed in its interval, so its values repeat the previous row's. Where there is no data at an interval's end, its values are null.\n- **Event rows** (best bid/ask changes, book changes, trades) carry:\n  - `ts`: the venue's time, in milliseconds;\n  - `seq`: orders a market's rows that share the same `ts`, from 1. `(ts, seq)` is a row's position in the market; don't compare it across markets.\n\n## Prices and sizes\n- Prices are numbers from 0 to 1 (dollars per $1 contract, the implied probability), with up to 6 decimals, on every venue.\n- Sizes are in contracts (Kalshi) or shares (Polymarket), with up to 6 decimals.\n- `mid` = (bid + ask) / 2. An empty bid counts as 0 and an empty ask as 1. It is null when both sides are empty.\n\n## Pagination\n- Lists and history pages return `next_cursor`. Pass it back as `cursor`, with the same parameters, until it is null.\n- Cursors are opaque, tied to the request that produced them, and valid for 24 hours.\n- On history endpoints, a paging run serves the data available when its first page was served, so its pages never skip or repeat a row, unless the data is corrected while you page. Data that arrives later appears when you request again.\n\n## Streams\n- History endpoints also stream. Send one of:\n  - `Accept: application/x-ndjson`: one JSON row per line, the same objects as in `data`;\n  - `Accept: text/csv`: a header row first.\n\n  Books stream as NDJSON only. Discovery and lifecycle don't stream.\n- Streams carry rows only. For Kalshi data, the attribution and data type come in the `Qelso-Attribution` and `Qelso-Data-Type` response headers.\n- A stream that ends normally has delivered every row we hold for the window.\n- If anything fails after the first byte, we close the connection without finishing the response, so your HTTP client raises an error. Resume with `after=` set to the last row's key (each endpoint gives the fields).\n- Send `Accept-Encoding: gzip` for large streams.\n\n## Limits\nRate limits are counted in **units per minute per organisation**. Each response's `Qelso-Units` header gives its cost; `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` give your budget.\n\n| Class | Endpoints | Page size | Window per request | Units |\n|---|---|---|---|---|\n| Reference | venues, categories, series, events, markets, market, lifecycle, usage | ≤ 1,000 items (default 100) | — | 1 |\n| Minute | prices, candles and stats at 1m–1d; books at intervals of 1m–1d | ≤ 1,000 points | no limit (your plan's history window applies) | 1 |\n| Sub-minute | prices and candles at 1s and 100ms; books `at` a millisecond or at intervals below 1m | ≤ 10,000 points (books ≤ 1,000) | ≤ 6 h; books also ≤ 100,000 intervals | 5 |\n| Ticks | bbo, book-updates | ≤ 10,000 rows | ≤ 6 h | 10 |\n| Ticks | trades | ≤ 10,000 rows | ≤ 31 days | 10 |\n| Streams | prices, candles, stats, books, bbo, book-updates, trades with `Accept: application/x-ndjson` or `text/csv` | — | ≤ 24 h (sub-minute, bbo, book-updates; books below 1m also ≤ 100,000 intervals); ≤ 31 days (trades); ≤ 366 days (1m–1d) | the endpoint's page cost |\n\n- Book pages also stop at 100,000 price levels.\n- Requests rejected with 400, 403, 404 or 406 cost 1 unit. `GET /v2/health` is free.\n- Each organisation may run at most **2 streams**, **4 sub-minute or tick requests** and **2 list or search requests** (series, events and markets) at once.\n- Plans may have monthly quotas, per calendar month in UTC, shown by `GET /v2/usage` with what's used:\n  - **rows:** the data rows you receive (prices, candles, stats, books, best bid/ask, book changes and trades, in pages and streams), with the rows of files you buy in the store;\n  - **requests:** data requests answered with at least one row.\n\n  Lists, search, details and `GET /v2/usage` never count, and a used-up quota never refuses them. A quota may let data through past its `limit` before it refuses.\n- A stream won't start when its quota is used up. Once started, a stream is never cut off for rate or quota, so it may finish slightly over.\n\n## Errors\nErrors share one shape: `{\"error\": {\"code\": \"...\", \"message\": \"...\", \"request_id\": \"...\", \"details\": {...}}}`. The `code` values are stable:\n\n| HTTP | `code` | Meaning |\n|---|---|---|\n| 400 | `invalid_parameter` | A parameter is missing, malformed or out of range, or isn't one this endpoint takes (`details.parameter`; `details.allowed` then lists the ones it does) |\n| 400 | `invalid_cursor` | The cursor is malformed or expired, or was sent with different parameters |\n| 400 | `window_too_large` | The window or number of intervals is over this endpoint's limit (`details.max`) |\n| 401 | `unauthorized` | The key is missing, invalid, revoked or expired |\n| 403 | `forbidden_venue` | No access to this venue (`details.reason`: `not_in_plan`, `eligibility_required` or `not_yet_available`) |\n| 403 | `forbidden_dataset` | This data isn't available to you on this venue (`details.reason`: `not_in_plan`, or `not_offered` when we don't offer it on that venue) |\n| 403 | `plan_history_limit` | `start` is earlier than your plan allows (`details.earliest_allowed`), or you gave none and the market closed before that |\n| 403 | `plan_resolution_not_allowed` | The resolution or interval is finer than your plan allows (`details.min_resolution`) |\n| 403 | `suspended` | Your organisation's access to this venue is suspended |\n| 404 | `not_found` | Unknown market, event, series or path |\n| 406 | `not_acceptable` | This endpoint can't return the format asked for in `Accept` |\n| 429 | `rate_limited` | Over your units per minute or your concurrent requests; wait `Retry-After` seconds |\n| 429 | `quota_exceeded` | A monthly quota is used up (`details.resets_at`); don't retry automatically |\n| 500 | `internal_error` | Our fault; retry with backoff and quote `request_id` |\n| 503 | `metadata_refreshing` | Market metadata is being refreshed; retry after `Retry-After` seconds |\n| 503 | `service_unavailable` | Temporarily unavailable; retry after `Retry-After` seconds |\n| 504 | `timeout` | The query ran over its time limit; narrow the window, or use a stream |\n\nWhen your plan is the reason, the message names the cheapest plan that has what you asked for, from the first day we hold, and `details.upgrade` says the same for programs: `plan`, `title`, `usd_per_month` (before tax; null if we can't tell right now) and `url`. If a file of that market has the same data, `details.file` gives its `url` and the lowest price for one market, `usd_from`. If you asked only for days before the first one we hold, the message says which day that is, and names no plan. This covers `plan_history_limit`, `plan_resolution_not_allowed`, `forbidden_dataset` with reason `not_in_plan`, units per minute and monthly quotas.\n\n## Kalshi data\n- Every response and stream that contains Kalshi data carries `\"attribution\": \"Powered by Kalshi Research\"` and a `data_type`:\n  - `historical`: all of the data is at least 24 hours old;\n  - `delayed`: some of it is newer.\n- Show the attribution wherever you display Kalshi data.\n- Kalshi data is available to eligible organisations. An organisation becomes eligible with a one-time declaration in the console at app.qelso.io, and `GET /v2/usage` shows whether a key can read Kalshi.\n\n## Coming from v1\n- IDs carry the venue: `polymarket:560868` or `polymarket:<slug>`.\n- Tokens are gone. There is one YES book per market; use `outcome=no` for the NO side.\n- Prices at 10m, 1h, 6h and 1d are interval closes, not averages. Sampled books are as of each interval's end, not its start, so they line up with prices.\n- Errors have stable codes. Limits are counted in units, not requests.\n\n## Versioning\n- v2 changes only by addition: new endpoints, parameters, fields and enum values (venues, datasets, entitlements, lifecycle types, error codes) may appear. Treat unknown values as \"other\".\n- Anything that would break a client goes into a new version, with notice.\n"
  },
  "servers": [
   {
@@ -90,7 +90,7 @@
     ],
     "operationId": "getUsage",
     "summary": "Usage, entitlements and quotas",
-    "description": "Your organisation's plan, rate limit, access per venue and dataset, and monthly quotas with what's used so far.\n\n**Access:** any key. **Cost:** 1 unit.\n",
+    "description": "Your organisation's plan, rate limit, access per venue and dataset, and monthly quotas with what's used so far.\n\n`entitlements` has one entry per venue and entitlement, or one per history window when some of its datasets go back less far, or further, than the others (each entry lists its datasets).\n\n**Access:** any key. **Cost:** 1 unit.\n",
     "responses": {
      "200": {
       "description": "Usage.",
@@ -770,10 +770,10 @@
       "$ref": "#/components/parameters/MarketId"
      },
      {
-      "$ref": "#/components/parameters/Start"
+      "$ref": "#/components/parameters/HistoryStart"
      },
      {
-      "$ref": "#/components/parameters/End"
+      "$ref": "#/components/parameters/HistoryEnd"
      },
      {
       "$ref": "#/components/parameters/Resolution"
@@ -907,10 +907,10 @@
       "$ref": "#/components/parameters/MarketId"
      },
      {
-      "$ref": "#/components/parameters/Start"
+      "$ref": "#/components/parameters/HistoryStart"
      },
      {
-      "$ref": "#/components/parameters/End"
+      "$ref": "#/components/parameters/HistoryEnd"
      },
      {
       "$ref": "#/components/parameters/Resolution"
@@ -1030,15 +1030,16 @@
       "$ref": "#/components/parameters/MarketId"
      },
      {
-      "$ref": "#/components/parameters/Start"
+      "$ref": "#/components/parameters/HistoryStart",
+      "description": "Start of the window, inclusive. Without it, you get the latest 24 hours of data before `end`."
      },
      {
-      "$ref": "#/components/parameters/End"
+      "$ref": "#/components/parameters/HistoryEnd"
      },
      {
       "name": "resolution",
       "in": "query",
-      "description": "Interval length. Statistics start at 1m.",
+      "description": "Interval length. Statistics start at 1m. Default: `1m`, or your plan's finest interval if that is coarser.",
       "schema": {
        "type": "string",
        "enum": [
@@ -1047,8 +1048,7 @@
         "1h",
         "6h",
         "1d"
-       ],
-       "default": "1m"
+       ]
       }
      },
      {
@@ -1152,7 +1152,7 @@
     ],
     "operationId": "getMarketBooks",
     "summary": "Order books",
-    "description": "The order book at one millisecond, or sampled on a time grid. Give either `at`, or `start` and `end` (with `interval`), not both.\n\n- **`at`:** the book with every change at or before `at` applied. `data` holds one book, with `t` = `at`.\n- **`start`, `end`, `interval`:** one book per interval `[t, t + interval)` in the window, as of the interval's end, like prices. Intervals with no data at their end have null `bids` and `asks`.\n- **`last_change`:** the time of the latest change included in each book.\n\n**Availability:**\n- **Kalshi:** from 17 October 2026, exact to the millisecond.\n- **Polymarket:**\n  - At intervals of 1m and coarser, from `book_snapshots`' `available_from` in `GET /v2/venues`: each book is the latest minute book at or before the interval's end. `last_change` is that book's time; the change itself may be earlier.\n  - At a millisecond, or below 1m: from `book_updates`' `available_from` in `GET /v2/venues`. `last_change` there can be earlier or later than the book's latest real change: for exact times, use `book-updates`.\n\n**Datasets read:** `book_snapshots`, `book_updates`.\n\n**Access:** `minute` for intervals of 1m and coarser; `subminute` for `at` and for intervals below 1m. **Cost:** 1 unit per page; 5 for `at` and below 1m.\n\n**Limits:** a page holds up to `limit` books and stops at 100,000 price levels. Below 1m, the window is ≤ 6 h and ≤ 100,000 intervals. On Polymarket below 1m, a page can also stop sooner, on markets whose book changes very often.\n\n**Streams:** NDJSON only. Resume key: `after=<t>`.\n",
+    "description": "The order book at one millisecond, or sampled on a time grid. Give either `at`, or a window (`start`, `end` and `interval`), not both. With neither, you get the latest 24 hours of data.\n\n- **`at`:** the book with every change at or before `at` applied. `data` holds one book, with `t` = `at`.\n- **`start`, `end`, `interval`:** one book per interval `[t, t + interval)` in the window, as of the interval's end, like prices. Intervals with no data at their end have null `bids` and `asks`.\n- **`last_change`:** the time of the latest change included in each book.\n\n**Availability:**\n- **Kalshi:** from 17 October 2026, exact to the millisecond.\n- **Polymarket:**\n  - At intervals of 1m and coarser, from `book_snapshots`' `available_from` in `GET /v2/venues`: each book is the latest minute book at or before the interval's end. `last_change` is that book's time; the change itself may be earlier.\n  - At a millisecond, or below 1m: from `book_updates`' `available_from` in `GET /v2/venues`. `last_change` there can be earlier or later than the book's latest real change: for exact times, use `book-updates`.\n\n**Datasets read:** `book_snapshots`, `book_updates`.\n\n**Access:** `minute` for intervals of 1m and coarser; `subminute` for `at` and for intervals below 1m. **Cost:** 1 unit per page; 5 for `at` and below 1m.\n\n**Limits:** a page holds up to `limit` books and stops at 100,000 price levels. Below 1m, the window is ≤ 6 h and ≤ 100,000 intervals. On Polymarket below 1m, a page can also stop sooner, on markets whose book changes very often.\n\n**Streams:** NDJSON only. Resume key: `after=<t>`.\n",
     "parameters": [
      {
       "$ref": "#/components/parameters/MarketId"
@@ -1166,17 +1166,17 @@
       }
      },
      {
-      "$ref": "#/components/parameters/StartOptional",
-      "description": "Start of the grid (with `end`). Not with `at`."
+      "$ref": "#/components/parameters/HistoryStart",
+      "description": "Start of the grid. Without it, you get the latest 24 hours of data before `end`, or 2 hours below 1m. Not with `at`."
      },
      {
-      "$ref": "#/components/parameters/EndOptional",
-      "description": "End of the grid, exclusive (with `start`). Not with `at`."
+      "$ref": "#/components/parameters/HistoryEnd",
+      "description": "End of the grid, exclusive. Default: now. Not with `at`."
      },
      {
       "name": "interval",
       "in": "query",
-      "description": "Interval length, with `start` and `end` (1m if omitted). Not with `at`.",
+      "description": "Interval length. Default: `1m`, or your plan's finest interval if that is coarser. Not with `at`.",
       "schema": {
        "type": "string",
        "enum": [
@@ -1359,7 +1359,7 @@
     ],
     "operationId": "getMarketBbo",
     "summary": "Best bid and ask changes",
-    "description": "Changes of the best bid or ask in `[start, end)`, ordered by `(ts, seq)`. An empty side has a null price and size.\n\n**Availability:**\n- **Kalshi:** from 17 October 2026.\n- **Polymarket:** from `bbo`'s `available_from` in `GET /v2/venues`.\n\n**Datasets read:** `bbo`.\n\n**Access:** `ticks`. **Cost:** 10 units per page; rows count against your ticks quota. **Window:** ≤ 6 h (streams ≤ 24 h).\n\n**Streams:** NDJSON or CSV. Resume key: `after=<ts>,<seq>`.\n",
+    "description": "Changes of the best bid or ask in `[start, end)`, ordered by `(ts, seq)`. An empty side has a null price and size.\n\n**Availability:**\n- **Kalshi:** from 17 October 2026.\n- **Polymarket:** from `bbo`'s `available_from` in `GET /v2/venues`.\n\n**Datasets read:** `bbo`.\n\n**Access:** `ticks`. **Cost:** 10 units per page; rows count against your monthly quota. **Window:** ≤ 6 h (streams ≤ 24 h).\n\n**Streams:** NDJSON or CSV. Resume key: `after=<ts>,<seq>`.\n",
     "parameters": [
      {
       "$ref": "#/components/parameters/MarketId"
@@ -1477,7 +1477,7 @@
     ],
     "operationId": "getMarketBookUpdates",
     "summary": "Order-book changes",
-    "description": "The book as it stood just before `start` (every earlier change applied), then the price-level changes in `[start, end)`. Apply the rows in order to keep a full book.\n\n- **Starting book:** the first page (and the start of a stream) lists it as `kind: snapshot` rows, one per level, at every depth. A large book can run over several pages.\n- **Changes:** then come `kind: update` rows.\n  - `size` is the level's size after the change; 0 means the level was removed.\n  - `delta` is the change from before.\n- **Order:** `(ts, seq, side, price)`.\n\n**Availability:**\n- **Kalshi:** from 17 October 2026.\n- **Polymarket:** from `book_updates`' `available_from` in `GET /v2/venues`.\n\n**Datasets read:** `book_snapshots`, `book_updates`.\n\n**Access:** `ticks`. **Cost:** 10 units per page; rows count against your ticks quota. **Window:** ≤ 6 h (streams ≤ 24 h).\n\n**Streams:** NDJSON or CSV. Resume key: `after=<ts>,<seq>,<side>,<price>`. A resumed stream skips the starting book. If a stream breaks before its first `update` row, start again without `after`.\n",
+    "description": "The book as it stood just before `start` (every earlier change applied), then the price-level changes in `[start, end)`. Apply the rows in order to keep a full book.\n\n- **Starting book:** the first page (and the start of a stream) lists it as `kind: snapshot` rows, one per level, at every depth. A large book can run over several pages.\n- **Changes:** then come `kind: update` rows.\n  - `size` is the level's size after the change; 0 means the level was removed.\n  - `delta` is the change from before.\n- **Order:** `(ts, seq, side, price)`.\n\n**Availability:**\n- **Kalshi:** from 17 October 2026.\n- **Polymarket:** from `book_updates`' `available_from` in `GET /v2/venues`.\n\n**Datasets read:** `book_snapshots`, `book_updates`.\n\n**Access:** `ticks`. **Cost:** 10 units per page; rows count against your monthly quota. **Window:** ≤ 6 h (streams ≤ 24 h).\n\n**Streams:** NDJSON or CSV. Resume key: `after=<ts>,<seq>,<side>,<price>`. A resumed stream skips the starting book. If a stream breaks before its first `update` row, start again without `after`.\n",
     "parameters": [
      {
       "$ref": "#/components/parameters/MarketId"
@@ -1593,7 +1593,7 @@
     ],
     "operationId": "getMarketTrades",
     "summary": "Trades",
-    "description": "Trades in `[start, end)`, ordered by `(ts, seq)`.\n\n- `(ts, seq)` is execution order, except on Kalshi before 18 October 2026: trades there that share a `ts` keep a fixed order, which may not be the order they executed in.\n- `price` is in terms of the requested outcome.\n- `aggressor` says whether the taker bought or sold that outcome; it is `unknown` where the venue doesn't say.\n- Combo (multivariate) trades are not included.\n\n**Availability:**\n- **Kalshi:** from `trades`' `available_from` in `GET /v2/venues` (it moves earlier as history is loaded).\n- **Polymarket:** from `trades`' `available_from` in `GET /v2/venues`: the trades of each market the API lists, from its first.\n  - Each row is the fill of one maker order: a taker order that fills several resting orders gives one row per order, in the order the chain recorded them.\n  - `ts` is a whole second: when the trade settled, typically about 2 seconds after it matched. Trades can't be placed exactly among book changes within that gap.\n  - `trade_id` is `<transaction hash>:<log index>`. `size` is the shares filled, before any fee.\n\n**Datasets read:** `trades`.\n\n**Access:** `ticks`. **Cost:** 10 units per page; rows count against your ticks quota. **Window:** ≤ 31 days (streams too).\n\n**Streams:** NDJSON or CSV. Resume key: `after=<ts>,<seq>`.\n",
+    "description": "Trades in `[start, end)`, ordered by `(ts, seq)`.\n\n- `(ts, seq)` is execution order, except on Kalshi before 18 October 2026: trades there that share a `ts` keep a fixed order, which may not be the order they executed in.\n- `price` is in terms of the requested outcome.\n- `aggressor` says whether the taker bought or sold that outcome; it is `unknown` where the venue doesn't say.\n- Combo (multivariate) trades are not included.\n\n**Availability:**\n- **Kalshi:** from `trades`' `available_from` in `GET /v2/venues` (it moves earlier as history is loaded).\n- **Polymarket:** from `trades`' `available_from` in `GET /v2/venues`: the trades of each market the API lists, from its first.\n  - Each row is the fill of one maker order: a taker order that fills several resting orders gives one row per order, in the order the chain recorded them.\n  - `ts` is a whole second: when the trade settled, typically about 2 seconds after it matched. Trades can't be placed exactly among book changes within that gap.\n  - `trade_id` is `<transaction hash>:<log index>`. `size` is the shares filled, before any fee.\n\n**Datasets read:** `trades`.\n\n**Access:** `ticks`. **Cost:** 10 units per page; rows count against your monthly quota. **Window:** ≤ 31 days (streams too).\n\n**Streams:** NDJSON or CSV. Resume key: `after=<ts>,<seq>`.\n",
     "parameters": [
      {
       "$ref": "#/components/parameters/MarketId"
@@ -1972,6 +1972,22 @@
      "$ref": "#/components/schemas/TimestampInput"
     }
    },
+   "HistoryStart": {
+    "name": "start",
+    "in": "query",
+    "description": "Start of the window, inclusive. Without it, you get the latest 24 hours of data before `end`, or 2 hours at 1s and 100ms.",
+    "schema": {
+     "$ref": "#/components/schemas/TimestampInput"
+    }
+   },
+   "HistoryEnd": {
+    "name": "end",
+    "in": "query",
+    "description": "End of the window, exclusive. Default: now. A time later than now is treated as now, before window limits are checked.",
+    "schema": {
+     "$ref": "#/components/schemas/TimestampInput"
+    }
+   },
    "StartOptional": {
     "name": "start",
     "in": "query",
@@ -1991,7 +2007,7 @@
    "Resolution": {
     "name": "resolution",
     "in": "query",
-    "description": "Interval length.",
+    "description": "Interval length. Default: `1m`, or your plan's finest interval if that is coarser.",
     "schema": {
      "$ref": "#/components/schemas/Resolution"
     }
@@ -2077,7 +2093,7 @@
       "example": {
        "error": {
         "code": "forbidden_dataset",
-        "message": "Your access to kalshi doesn't include tick data.",
+        "message": "Your plan doesn't include Kalshi best bids and asks.",
         "request_id": "7d2e1b4a-9c3f-4e8d-b6a1-5f0e2c7d9a13",
         "details": {
          "venue": "kalshi",
@@ -2283,8 +2299,7 @@
      "1h",
      "6h",
      "1d"
-    ],
-    "default": "1m"
+    ]
    },
    "Dataset": {
     "description": "Stored datasets, as used by venues and access grants (more may be added):\n\n| Dataset | Holds |\n|---|---|\n| `book_updates` | Price-level changes |\n| `book_snapshots` | Full books at points in time: at least every hour, and at the end of each minute with a change |\n| `bbo` | Best bid/ask changes |\n| `trades` | Trades |\n| `bars_1m` | Minute bars |\n| `stats_1m` | Minute statistics |\n| `candles` | Bid, ask and trade-price open, high, low and close per minute, hour and day, with volume and open interest (Kalshi) |\n| `lifecycle` | Lifecycle changes |\n| `markets` | Market metadata versions |\n| `events` | Event metadata versions |\n| `series` | Series metadata versions |\n",
@@ -4339,7 +4354,7 @@
       "items": {
        "$ref": "#/components/schemas/Dataset"
       },
-      "description": "The datasets this grant covers on this venue; null means every dataset of the entitlement."
+      "description": "The datasets this grant covers on this venue; null means every dataset of the entitlement. A grant whose datasets have different history windows comes once per window."
      }
     }
    },
@@ -4367,15 +4382,27 @@
       "description": "Null when the quota covers every venue."
      },
      "entitlement": {
-      "$ref": "#/components/schemas/Entitlement"
+      "description": "The entitlement whose use it counts; `all` when it counts every entitlement's data.",
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Entitlement"
+       },
+       {
+        "type": "string",
+        "enum": [
+         "all"
+        ]
+       }
+      ]
      },
      "unit": {
-      "description": "What the quota counts (more may be added).",
+      "description": "What the quota counts (more may be added): `rows`, the data rows sent, with the rows of files bought in the store; `requests`, data requests answered with at least one row.",
       "anyOf": [
        {
         "type": "string",
         "enum": [
-         "rows"
+         "rows",
+         "requests"
         ]
        },
        {
@@ -4389,7 +4416,7 @@
        "null"
       ],
       "minimum": 0,
-      "description": "Null means unlimited."
+      "description": "The monthly limit; null means unlimited. Data may be served past it before the quota refuses."
      },
      "used": {
       "type": "integer",
@@ -4494,7 +4521,7 @@
        "details": {
         "type": "object",
         "additionalProperties": true,
-        "description": "Machine-readable specifics: the parameter at fault, the limit, the reason, when a quota resets."
+        "description": "Machine-readable specifics: the parameter at fault, the limit, the reason, when a quota resets. When your plan is the reason, `upgrade` is the plan that has what you asked for, and `file` a file with the same data."
        }
       }
      }

@@ -29,7 +29,5 @@ class AsyncQelso(AsyncOperations):
     ::
 
         async with AsyncQelso() as client:
-            page = await client.get_market_prices(
-                "kalshi:KXFEDDECISION-26DEC-H0", start="2026-11-03", end="2026-11-04"
-            )
+            page = await client.get_market_prices("polymarket:561229")  # the latest 24 hours
     """
